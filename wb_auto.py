@@ -295,7 +295,7 @@ def run_buddy(headers, endpoint):
 # ---------------------------------------------------------------- 飞书
 
 def push_feishu(webhook, title, checkin_line, buddy_line, overall_ok):
-    """推送到飞书自定义机器人。返回 (ok, reason)。
+    """推送到飞书自定义机器人（单账号：签到 + 猫猫两段）。返回 (ok, reason)。
 
     重试策略与业务请求、WPS 版保持一致：
       - 网络异常 / HTTP 5xx → 自动重试（最多 MAX_RETRY 次，退避），瞬时故障自愈
@@ -303,7 +303,6 @@ def push_feishu(webhook, title, checkin_line, buddy_line, overall_ok):
         原因带改法返回，写入结果供 step summary 展示
     兜底：脚本幂等，当天 cron 有多个时段时，下一次运行会自动再推一遍当天结果。
     """
-    color = "green" if overall_ok else "red"
     lines = [
         "**%s**" % title,
         "",
@@ -313,6 +312,12 @@ def push_feishu(webhook, title, checkin_line, buddy_line, overall_ok):
         "**猫猫旅行**",
         buddy_line,
     ]
+    return push_feishu_lines(webhook, lines, overall_ok, header_title=None)
+
+
+def push_feishu_lines(webhook, lines, overall_ok, header_title=None, dry=None):
+    """通用飞书卡片推送：把 lines 拼成 lark_md 正文。返回 (ok, reason)。"""
+    color = "green" if overall_ok else "red"
     payload = {
         "msg_type": "interactive",
         "card": {
@@ -320,11 +325,18 @@ def push_feishu(webhook, title, checkin_line, buddy_line, overall_ok):
             "header": {
                 "template": color,
                 "title": {"tag": "plain_text",
-                          "content": "Buddy 加油站 · %s" % ("成功" if overall_ok else "部分失败")},
+                          "content": header_title or ("Buddy 加油站 · %s"
+                                                      % ("成功" if overall_ok else "部分失败"))},
             },
             "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(lines)}}],
         },
     }
+    if dry is None:
+        dry = bool(os.environ.get("WB_PUSH_DRY"))
+    if dry:
+        log("  [飞书] DRY-RUN，不实际发送，卡片内容：\n%s"
+            % json.dumps(payload, ensure_ascii=False))
+        return True, "dry-run"
     data = json.dumps(payload).encode("utf-8")
     attempt = 0
     while True:
@@ -378,8 +390,11 @@ def collect_accounts():
     return accounts
 
 
-def run_one(label, token, webhook, endpoint):
-    """跑一个账号的完整流程（签到 + 猫猫 + 推送）。返回 (overall_ok, result_dict)。"""
+def run_one(label, token, webhook, endpoint, push=True):
+    """跑一个账号的完整流程（签到 + 猫猫 + 推送）。返回 (overall_ok, result_dict)。
+
+    push=False 时不在本函数内推送，由 main 汇总成一张「按 App 分组」的卡片再发。
+    """
     headers = {
         "Accept": "application/json",
         "Authorization": "Bearer %s" % token,
@@ -406,9 +421,11 @@ def run_one(label, token, webhook, endpoint):
 
     # 推送状态与业务结论分开呈现：失败原因可诊断，但不污染签到结论
     push_ok, push_reason = None, "未配置（缺少 FEISHU_WEBHOOK，本次不推送）"
-    if webhook:
+    if webhook and push:
         push_ok, push_reason = push_feishu(webhook, "每日自动化 · %s" % label,
                                            checkin_line, buddy_line, overall_ok)
+    elif webhook and not push:
+        push_ok, push_reason = None, "多账号模式：合并到汇总卡片统一推送"
 
     result = {
         "label": label,
@@ -437,18 +454,34 @@ def main():
         log("本次共 %d 个账号：%s" % (len(accounts), "、".join(lb for lb, _ in accounts)))
 
     rows = []          # step summary 表格行（不含 token）
+    card_lines = []    # 多账号汇总卡片正文
     overall_all_ok = True
     for seq, (label, token) in enumerate(accounts, 1):
         if multi:
             log("========== %s（第 %d/%d 个）==========" % (label, seq, len(accounts)))
-        ok, result, checkin_line, buddy_line = run_one(label, token, webhook, endpoint)
+        ok, result, checkin_line, buddy_line = run_one(label, token, webhook, endpoint,
+                                                       push=not multi)
         if not ok:
             overall_all_ok = False
+        if multi:
+            card_lines.append("**%s**\n%s\n%s" % (label, checkin_line, buddy_line))
         push = result["push"]
         push_line = ("✅ 已推送到飞书" if push["ok"]
                      else ("❌ 推送失败：%s" % push["reason"] if push["ok"] is False
                            else "未推送（%s）" % push["reason"]))
         rows.append((label, checkin_line, buddy_line, push_line))
+
+    # 多账号：汇总成一张卡片（与可可影视签到卡分开，按 App 分组统计）
+    if multi and webhook:
+        head = "**WorkBuddy 加油站 · %d 个账号**\n成功 %d / 失败 %d" % (
+            len(accounts),
+            sum(1 for r in rows if r[1].startswith("✅")),
+            sum(1 for r in rows if not r[1].startswith("✅")))
+        agg_ok, agg_reason = push_feishu_lines(
+            webhook, [head, ""] + ["\n".join([card_lines[i], ""]) for i in range(len(card_lines))],
+            overall_all_ok, header_title="WorkBuddy 加油站 · %d 个账号 · %s"
+            % (len(accounts), "成功" if overall_all_ok else "部分失败"))
+        log("  [飞书] 汇总卡片推送：%s %s" % ("成功" if agg_ok else "失败", agg_reason))
 
     # 汇总行（多账号时便于一眼看全）
     if multi:
