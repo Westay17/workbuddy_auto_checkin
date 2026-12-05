@@ -13,6 +13,7 @@
 
 import json
 import os
+import re
 import ssl
 import sys
 import time
@@ -24,6 +25,10 @@ REQUEST_TIMEOUT = 20
 MAX_RETRY = 3
 
 CODE_NO_NETWORK = -1
+
+# 签到失败时飞书要 @ 的人（open_id）。默认吴晨，可用 Secret FEISHU_AT_OPEN_ID 覆盖，
+# 多个 open_id 用英文逗号分隔即可一起 @。open_id 不是秘密，但也不写死在日志里。
+DEFAULT_AT_OPEN_ID = "ou_13955ec27a390724f1527178ea2ee0d9"
 
 
 def log(msg):
@@ -315,9 +320,24 @@ def push_feishu(webhook, title, checkin_line, buddy_line, overall_ok):
     return push_feishu_lines(webhook, lines, overall_ok, header_title=None)
 
 
+def at_mention_open_ids():
+    """解析需要 @ 的 open_id 列表：优先 Secret FEISHU_AT_OPEN_ID，逗号分隔；默认吴晨。"""
+    raw = os.environ.get("FEISHU_AT_OPEN_ID") or DEFAULT_AT_OPEN_ID
+    return [x.strip() for x in re.split(r"[,，]", raw) if x.strip()]
+
+
 def push_feishu_lines(webhook, lines, overall_ok, header_title=None, dry=None):
-    """通用飞书卡片推送：把 lines 拼成 lark_md 正文。返回 (ok, reason)。"""
+    """通用飞书卡片推送：把 lines 拼成 lark_md 正文。返回 (ok, reason)。
+
+    失败时在正文最前面 @ 负责人：群开了免打扰也能收到 @ 提醒，避免漏看。
+    成功时不 @，不打扰。
+    """
     color = "green" if overall_ok else "red"
+    body_lines = list(lines)
+    if not overall_ok:
+        mentions = " ".join("<at id=%s></at>" % oid for oid in at_mention_open_ids())
+        if mentions:
+            body_lines = [mentions + " 签到失败，请及时处理", ""] + body_lines
     payload = {
         "msg_type": "interactive",
         "card": {
@@ -328,7 +348,7 @@ def push_feishu_lines(webhook, lines, overall_ok, header_title=None, dry=None):
                           "content": header_title or ("Buddy 加油站 · %s"
                                                       % ("成功" if overall_ok else "部分失败"))},
             },
-            "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(lines)}}],
+            "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(body_lines)}}],
         },
     }
     if dry is None:
