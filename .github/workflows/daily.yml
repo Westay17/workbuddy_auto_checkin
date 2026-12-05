@@ -47,11 +47,17 @@ jobs:
           "$PY" -c 'import sys; print("使用解释器:", sys.executable, sys.version.split()[0])'
           echo "python_path=$PY" >> "$GITHUB_OUTPUT"
 
-      - name: 诊断 token 指纹（临时）
+      - name: 诊断云端token能否签到（临时）
         env:
           T: ${{ secrets.WB_ACCESS_TOKEN }}
         run: |
-          python3 -c "import hashlib,os,sys; t=os.environ['T']; print('云端token长度',len(t),'sha256[:16]',hashlib.sha256(t.encode()).hexdigest()[:16],'前8',t[:8],'后4',t[-4:])"
+          CODE=$(curl -s -o /tmp/diag.json -w '%{http_code}' -X POST \
+            "https://copilot.tencent.com/v2/billing/meter/checkin-activity-status" \
+            -H "Authorization: Bearer $T" -H "Content-Type: application/json" \
+            -H "Accept: application/json" -H "User-Agent: WorkBuddy" \
+            --data '{}' --max-time 20)
+          echo "DIAG_HTTP=$CODE"
+          head -c 200 /tmp/diag.json; echo
 
       - name: 执行签到与派猫猫
         id: run
