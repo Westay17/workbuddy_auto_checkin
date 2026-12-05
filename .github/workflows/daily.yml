@@ -47,13 +47,6 @@ jobs:
           "$PY" -c 'import sys; print("使用解释器:", sys.executable, sys.version.split()[0])'
           echo "python_path=$PY" >> "$GITHUB_OUTPUT"
 
-      - name: 诊断 --body - 行为（临时）
-        env:
-          X: ${{ secrets.WB_DIAG_TEST }}
-        run: |
-          echo "DIAG_LEN=$(( $(printf %s "$X" | wc -c) + 10000 ))"
-          echo "DIAG_MD5=$(printf %s "$X" | md5sum | cut -c1-16)"
-
       - name: 执行签到与派猫猫
         id: run
         env:

@@ -293,9 +293,11 @@ def main():
     # 有 gh 且指定了仓库 → 自动写入；否则统一走「指引 + 起止标记 + token」，
     # 保证无论是终端跑 .py 还是双击 exe，输出结构一致、都能照着做
     if gh_repo and shutil.which("gh") is not None:
-        # 明文 token 只作为 stdin 传给 gh，不出现在命令行与进程列表中
+        # 明文 token 只作为 stdin 传给 gh，不出现在命令行与进程列表中。
+        # 注意：新版 gh（实测 2.103+）会把 `--body -` 当成字面字符串 "-" 写进 secret，
+        # 导致 secret 变成单个减号、云端签到全部 401。省略 --body 时 gh 才会读 stdin。
         proc = subprocess.run(
-            ["gh", "secret", "set", secret_name, "--repo", gh_repo, "--body", "-"],
+            ["gh", "secret", "set", secret_name, "--repo", gh_repo],
             input=token.encode("utf-8"),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
