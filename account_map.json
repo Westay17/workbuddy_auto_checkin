@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "_note": "账号花名册：槽位(账号N) -> 账号身份。smart_add.py 登录谁就认谁、自动填到对应槽位。uid 是账号唯一身份(JWT.sub)，永不重复；nickname/phone_tail 便于肉眼识别。身份字段来自云端 2026-12-06 实测 JWT，勿手改 uid。",
+  "accounts": {
+    "1": {
+      "uid": "f1b4bd4d-3f24-4c1f-93cb-c9ae57e08a2e",
+      "nickname": "Y3arn",
+      "phone_tail": "6704",
+      "secret": "WB_ACCESS_TOKEN"
+    },
+    "2": {
+      "uid": "917b6ed7-12e6-40d1-a39c-0d894c1b1143",
+      "nickname": "Yearn",
+      "phone_tail": "5102",
+      "secret": "WB_ACCESS_TOKEN_2"
+    },
+    "3": {
+      "uid": "c908ed76-8189-4cbc-9745-db5959789951",
+      "nickname": "方方",
+      "phone_tail": "5513",
+      "secret": "WB_ACCESS_TOKEN_3"
+    }
+  }
+}

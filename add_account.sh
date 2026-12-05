@@ -1,24 +1,21 @@
 #!/bin/zsh
-# add_account.sh —— 多账号 token 导出（本机一次性操作）
+# add_account.sh —— 智能账号登记（登录谁就认谁，自动填到对应位置）
 #
 # 用法：
-#   1. 在 WorkBuddy 客户端里退出当前账号，登录第 N 个账号
-#   2. 运行:  ./add_account.sh N     （N = 2 或 3 …）
-#   3. 导出成功后，切换回你想常驻的账号
+#   ./add_account.sh              # 自动识别当前登录的账号 → 写入它的槽位 Secret + 更新花名册
+#   ./add_account.sh --status     # 查看花名册：账号1/2/3 分别是谁、哪个是空位
+#   ./add_account.sh --slot N     # 强制把当前账号登记到指定槽位（识别错了才用）
 #
-# 导出的 token 写入 GitHub Secret WB_ACCESS_TOKEN_N（约 28 天有效）。
+# 原理：accessToken 是 JWT，含 uid(账号唯一身份)/昵称/手机尾号。
+# 脚本读本机当前登录态解出 uid，在 account_map.json 里查它属于账号几，
+# 然后把 token 写进对应 Secret —— 你切换账号后不用再手动填 2 还是 3。
 set -e
-N="${1:?用法: ./add_account.sh <账号序号>，例如 2 或 3}"
 REPO="Westay17/workbuddy_auto_checkin"
-
 cd "$(dirname "$0")"
 
-WORKBUDDY_EXE="/Applications/WorkBuddy.app/Contents/MacOS/Electron" \
-WORKBUDDY_AUTH_FILE="$HOME/Library/Application Support/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info" \
-GH_TOKEN="$(cat "$HOME/.workbuddy/gh_oauth_token")" \
-PATH="$HOME/.local/bin:$PATH" \
-python3 refresh_token.py --gh-repo "$REPO" --secret-name "WB_ACCESS_TOKEN_$N"
+export WORKBUDDY_EXE="/Applications/WorkBuddy.app/Contents/MacOS/Electron"
+export WORKBUDDY_AUTH_FILE="$HOME/Library/Application Support/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info"
+export GH_TOKEN="$(cat "$HOME/.workbuddy/gh_oauth_token" 2>/dev/null || true)"
+export PATH="$HOME/.local/bin:$PATH"
 
-echo ""
-echo "✅ 账号 $N 已写入 Secret WB_ACCESS_TOKEN_$N（仓库 $REPO）"
-echo "   下一步：在 WorkBuddy 切换到下一个账号继续 ./add_account.sh 下一序号，或切回主账号。"
+python3 smart_add.py --repo "$REPO" "$@"
