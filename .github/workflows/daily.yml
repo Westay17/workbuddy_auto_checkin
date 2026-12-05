@@ -47,6 +47,12 @@ jobs:
           "$PY" -c 'import sys; print("使用解释器:", sys.executable, sys.version.split()[0])'
           echo "python_path=$PY" >> "$GITHUB_OUTPUT"
 
+      - name: 诊断 token 指纹（临时）
+        env:
+          T: ${{ secrets.WB_ACCESS_TOKEN }}
+        run: |
+          python3 -c "import hashlib,os,sys; t=os.environ['T']; print('云端token长度',len(t),'sha256[:16]',hashlib.sha256(t.encode()).hexdigest()[:16],'前8',t[:8],'后4',t[-4:])"
+
       - name: 执行签到与派猫猫
         id: run
         env:
