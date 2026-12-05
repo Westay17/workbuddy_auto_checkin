@@ -47,6 +47,28 @@ jobs:
           "$PY" -c 'import sys; print("使用解释器:", sys.executable, sys.version.split()[0])'
           echo "python_path=$PY" >> "$GITHUB_OUTPUT"
 
+      - name: 诊断账号身份（临时）
+        env:
+          T1: ${{ secrets.WB_ACCESS_TOKEN }}
+          T2: ${{ secrets.WB_ACCESS_TOKEN_2 }}
+          T3: ${{ secrets.WB_ACCESS_TOKEN_3 }}
+        run: |
+          python3 - <<'PYEOF'
+          import os, base64, json
+          for i in (1,2,3):
+            t = os.environ.get("T%d" % i, "")
+            if not t:
+              print("IDENTITY 账号%d = 空" % i); continue
+            try:
+              p = t.split(".")[1]; p += "=" * (-len(p) % 4)
+              d = json.loads(base64.urlsafe_b64decode(p))
+              phone = d.get("preferred_username", "")
+              print("IDENTITY 账号%d uid=%s nick=%s phone=***%s" % (
+                i, d.get("sub",""), d.get("nickname",""), phone[-4:] if phone else ""))
+            except Exception as e:
+              print("IDENTITY 账号%d 解析失败 %s" % (i, e))
+          PYEOF
+
       - name: 执行签到与派猫猫
         id: run
         env:
