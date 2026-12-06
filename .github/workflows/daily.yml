@@ -50,9 +50,15 @@ jobs:
       - name: 执行签到与派猫猫
         id: run
         env:
+          # 长效令牌优先（约60天有效、切号不影响）：云端每次用它换短效令牌再签到。
+          # 未配置的 Secret 在 Actions 里展开为空串，脚本自动回退到短效通道。
+          WB_REFRESH_TOKEN: ${{ secrets.WB_REFRESH_TOKEN }}
+          WB_REFRESH_TOKEN_2: ${{ secrets.WB_REFRESH_TOKEN_2 }}
+          WB_REFRESH_TOKEN_3: ${{ secrets.WB_REFRESH_TOKEN_3 }}
+          WB_REFRESH_TOKEN_4: ${{ secrets.WB_REFRESH_TOKEN_4 }}
+          WB_REFRESH_TOKEN_5: ${{ secrets.WB_REFRESH_TOKEN_5 }}
+          # 短效回退通道（多账号 _2.._5 依次对应第 2~5 个账号）
           WB_ACCESS_TOKEN: ${{ secrets.WB_ACCESS_TOKEN }}
-          # 多账号：WB_ACCESS_TOKEN_2.._5 依次对应第 2~5 个账号；
-          # 未配置的 Secret 在 Actions 里展开为空串，脚本会自动跳过空位
           WB_ACCESS_TOKEN_2: ${{ secrets.WB_ACCESS_TOKEN_2 }}
           WB_ACCESS_TOKEN_3: ${{ secrets.WB_ACCESS_TOKEN_3 }}
           WB_ACCESS_TOKEN_4: ${{ secrets.WB_ACCESS_TOKEN_4 }}

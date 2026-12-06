@@ -47,8 +47,18 @@ def jwt_payload(token):
         raise SystemExit("JWT payload 解析失败：%s" % e)
 
 
+def _decrypt(field):
+    """把凭据字段（可能是加密信封）解成明文字符串。"""
+    if not field:
+        return None
+    if isinstance(field, str):
+        return field
+    exe = rt.find_runtime()
+    return rt.run_helper(exe, {"operation": "decrypt", "value": field})["accessToken"]
+
+
 def current_identity():
-    """从本机当前登录态解出 (uid, nickname, phone_tail, token)。"""
+    """从本机当前登录态解出 (uid, nickname, phone_tail, access_token, refresh_token)。"""
     auth_file = os.environ.get("WORKBUDDY_AUTH_FILE")
     if not auth_file:
         auth_file = rt.find_auth_file()
@@ -61,12 +71,11 @@ def current_identity():
     if not auth_file or not os.path.isfile(auth_file):
         raise SystemExit("未找到本机登录凭据，请先在 WorkBuddy 登录")
     session = rt.load_session(auth_file)
-    token = session.get("auth", {}).get("accessToken")
+    token = _decrypt(session.get("auth", {}).get("accessToken"))
     if not token:
         raise SystemExit("凭据文件缺少 accessToken，请先登录")
-    if isinstance(token, dict):
-        exe = rt.find_runtime()
-        token = rt.run_helper(exe, {"operation": "decrypt", "value": token})["accessToken"]
+    # 长效 refreshToken（WorkBuddy 5.6.2+ 加密信封，本机客户端可解）
+    refresh = _decrypt(session.get("auth", {}).get("refreshToken"))
     payload = jwt_payload(token)
     uid = payload.get("sub", "")
     if not uid:
@@ -74,7 +83,7 @@ def current_identity():
     nickname = payload.get("nickname", "") or ""
     phone = payload.get("preferred_username", "") or ""
     phone_tail = phone[-4:] if phone.isdigit() else ""
-    return uid, nickname, phone_tail, token
+    return uid, nickname, phone_tail, token, refresh
 
 
 def load_map():
@@ -93,6 +102,10 @@ def save_map(m):
 
 def secret_for_slot(slot):
     return "WB_ACCESS_TOKEN" if slot == 1 else "WB_ACCESS_TOKEN_%d" % slot
+
+
+def refresh_secret_for_slot(slot):
+    return "WB_REFRESH_TOKEN" if slot == 1 else "WB_REFRESH_TOKEN_%d" % slot
 
 
 def find_slot_by_uid(m, uid):
@@ -124,8 +137,8 @@ def show_status(m):
         ident = v.get("nickname", "") or "?"
         tail = v.get("phone_tail", "") or "****"
         uid = v.get("uid", "")
-        log("  账号%d [%s]  %s(尾号%s)  uid=%s…" %
-            (s, secret_for_slot(s), ident, tail, uid[:8]))
+        log("  账号%d [%s / %s]  %s(尾号%s)  uid=%s…" %
+            (s, refresh_secret_for_slot(s), secret_for_slot(s), ident, tail, uid[:8]))
     log("-" * 66)
 
 
@@ -164,7 +177,7 @@ def main():
         show_status(m)
         return
 
-    uid, nickname, phone_tail, token = current_identity()
+    uid, nickname, phone_tail, token, refresh = current_identity()
 
     slot = find_slot_by_uid(m, uid)
     if slot is None:
@@ -188,10 +201,19 @@ def main():
     log("当前登录：%s(尾号%s)  uid=%s…" % (ident, tail, uid[:8]))
 
     if not map_only:
-        secret = secret_for_slot(slot)
-        log("正在写入 Secret %s …" % secret)
-        inject_token(token, repo, secret)
-        log("  ✅ 已写入 %s" % secret)
+        # 长效优先：refreshToken 约 60 天有效、切号不影响，云端每次用它换短效令牌。
+        # 同时写短效 accessToken 作为回退通道。两者都写，用户只需跑一次。
+        refresh_secret = refresh_secret_for_slot(slot)
+        access_secret = secret_for_slot(slot)
+        if refresh:
+            log("正在写入长效 Secret %s …" % refresh_secret)
+            inject_token(refresh, repo, refresh_secret)
+            log("  ✅ 已写入 %s（长效，约60天，切号不受影响）" % refresh_secret)
+        else:
+            log("  ⚠️ 本机未取到 refreshToken，跳过长效通道")
+        log("正在写入短效 Secret %s …" % access_secret)
+        inject_token(token, repo, access_secret)
+        log("  ✅ 已写入 %s（短效回退）" % access_secret)
 
     # 更新花名册
     m.setdefault("accounts", {})[str(slot)] = {
@@ -199,6 +221,7 @@ def main():
         "nickname": nickname,
         "phone_tail": phone_tail,
         "secret": secret_for_slot(slot),
+        "refresh_secret": refresh_secret_for_slot(slot),
     }
     save_map(m)
 

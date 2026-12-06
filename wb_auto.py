@@ -24,6 +24,11 @@ DEFAULT_ENDPOINT = "https://copilot.tencent.com"
 REQUEST_TIMEOUT = 20
 MAX_RETRY = 3
 
+# 长效令牌刷新端点：用 refreshToken 换取短效 accessToken。
+# 该端点不校验 User-Agent，适合云端定时场景；长效令牌约 60 天有效，
+# 轮换出的新令牌不会立即让旧刷新令牌失效，因此 Secret 里存一份即可反复用。
+REFRESH_PATH = "/v2/plugin/auth/token/refresh"
+
 CODE_NO_NETWORK = -1
 
 # 签到失败时飞书要 @ 的人（open_id）。默认吴晨，可用 Secret FEISHU_AT_OPEN_ID 覆盖，
@@ -127,6 +132,35 @@ def unwrap(body):
     if isinstance(body, dict) and isinstance(body.get("data"), dict):
         return body["data"]
     return body if isinstance(body, dict) else {}
+
+
+# ---------------------------------------------------------------- 长效令牌刷新
+
+def refresh_access_token(refresh_token, endpoint):
+    """用长效 refreshToken 换取短效 accessToken。返回 (access_token, err)。
+
+    请求头带 X-Refresh-Token / X-Auth-Refresh-Source / X-Domain；端点不校验 UA。
+    长效令牌约 60 天有效，且轮换不影响旧 refreshToken，适合 Secret 长期存放。
+    """
+    domain = (endpoint.replace("https://", "").replace("http://", "").strip("/"))
+    headers = {
+        "Content-Type": "application/json",
+        "X-Refresh-Token": refresh_token,
+        "X-Auth-Refresh-Source": "plugin",
+        "X-Domain": domain,
+        "User-Agent": "WorkBuddy-Checkin-Script/2.1",
+    }
+    code, body = post(endpoint + REFRESH_PATH, headers, payload={})
+    if code == CODE_NO_NETWORK:
+        return None, "刷新端点网络不可达"
+    if not (200 <= code < 300):
+        msg = (dig(body, "msg") or dig(body, "message")
+               or ("HTTP %s" % code))
+        return None, "长效令牌刷新失败：%s" % msg
+    at = dig(body, "accessToken") or dig(body, "data", "accessToken")
+    if not at:
+        return None, "刷新成功但未返回 accessToken"
+    return at, None
 
 
 # ---------------------------------------------------------------- 签到
@@ -392,29 +426,53 @@ def push_feishu_lines(webhook, lines, overall_ok, header_title=None, dry=None):
 # ---------------------------------------------------------------- 主流程
 
 def collect_accounts():
-    """收集全部账号：WB_ACCESS_TOKEN（账号1）+ WB_ACCESS_TOKEN_2..N。
+    """收集全部账号，每个账号支持两种凭据通道。
 
-    约定：下标连续才继续收集，遇到第一个空位即停止（账号2 存在但账号3 缺失 → 只跑 1、2）。
-    返回 [(label, token), ...]，至少一条。
+    长效优先：WB_REFRESH_TOKEN（账号1）+ WB_REFRESH_TOKEN_2..N；
+    短效回退：WB_ACCESS_TOKEN（账号1）+ WB_ACCESS_TOKEN_2..N。
+
+    某槽位只要有一条凭据即算一个账号。下标连续才继续，遇到第一个空槽位即停止。
+    返回 [(label, credential, kind), ...]，kind 为 "refresh" 或 "access"。
     """
     accounts = []
-    if os.environ.get("WB_ACCESS_TOKEN"):
-        accounts.append(("账号1", os.environ["WB_ACCESS_TOKEN"]))
-    index = 2
+    index = 1
     while True:
-        token = os.environ.get("WB_ACCESS_TOKEN_%d" % index)
-        if not token:
+        rt = os.environ.get("WB_REFRESH_TOKEN" if index == 1 else "WB_REFRESH_TOKEN_%d" % index)
+        at = os.environ.get("WB_ACCESS_TOKEN" if index == 1 else "WB_ACCESS_TOKEN_%d" % index)
+        if rt:
+            accounts.append(("账号%d" % index, rt, "refresh"))
+        elif at:
+            accounts.append(("账号%d" % index, at, "access"))
+        else:
             break
-        accounts.append(("账号%d" % index, token))
         index += 1
     return accounts
 
 
-def run_one(label, token, webhook, endpoint, push=True):
+def run_one(label, credential, webhook, endpoint, push=True, kind="access"):
     """跑一个账号的完整流程（签到 + 猫猫 + 推送）。返回 (overall_ok, result_dict)。
 
+    kind="refresh" 时先用长效令牌换取短效 accessToken；换不到则直接判失败。
     push=False 时不在本函数内推送，由 main 汇总成一张「按 App 分组」的卡片再发。
     """
+    token = credential
+    if kind == "refresh":
+        log("=== 0/3 长效令牌刷新（%s）===" % label)
+        fresh, err = refresh_access_token(credential, endpoint)
+        if err:
+            log("  ❌ %s" % err)
+            result = {
+                "label": label,
+                "checkin": {"ok": False, "result": "AUTH", "report": err},
+                "buddy": {"result": "SKIP", "report": "令牌刷新失败，未执行"},
+                "push": {"ok": None, "reason": "多账号模式：合并到汇总卡片统一推送"},
+                "overall_ok": False,
+            }
+            print("RESULT_JSON " + json.dumps(result, ensure_ascii=False))
+            return False, result, ("❌ " + err), "🐱 未执行"
+        token = fresh
+        log("  ✅ 刷新成功，拿到短效令牌（长度 %d）" % len(token))
+
     headers = {
         "Accept": "application/json",
         "Authorization": "Bearer %s" % token,
@@ -464,23 +522,25 @@ def main():
 
     accounts = collect_accounts()
     if not accounts:
-        log("缺少环境变量 WB_ACCESS_TOKEN（请在本机运行 refresh_token.py 注入 GitHub Secret）")
+        log("缺少凭据环境变量 WB_REFRESH_TOKEN / WB_ACCESS_TOKEN"
+            "（请在本机运行 refresh_token.py 注入 GitHub Secret）")
         return 2
     if not webhook:
         log("缺少环境变量 FEISHU_WEBHOOK")
 
     multi = len(accounts) > 1
     if multi:
-        log("本次共 %d 个账号：%s" % (len(accounts), "、".join(lb for lb, _ in accounts)))
+        log("本次共 %d 个账号：%s" % (len(accounts), "、".join(lb for lb, _, _ in accounts)))
 
     rows = []          # step summary 表格行（不含 token）
     card_lines = []    # 多账号汇总卡片正文
     overall_all_ok = True
-    for seq, (label, token) in enumerate(accounts, 1):
+    for seq, (label, credential, kind) in enumerate(accounts, 1):
         if multi:
-            log("========== %s（第 %d/%d 个）==========" % (label, seq, len(accounts)))
-        ok, result, checkin_line, buddy_line = run_one(label, token, webhook, endpoint,
-                                                       push=not multi)
+            log("========== %s（第 %d/%d 个，%s凭据）=========="
+                % (label, seq, len(accounts), "长效" if kind == "refresh" else "短效"))
+        ok, result, checkin_line, buddy_line = run_one(label, credential, webhook, endpoint,
+                                                       push=not multi, kind=kind)
         if not ok:
             overall_all_ok = False
         if multi:
@@ -507,7 +567,7 @@ def main():
     if multi:
         summary = {"accounts": len(accounts),
                    "all_ok": overall_all_ok,
-                   "labels": [lb for lb, _ in accounts]}
+                   "labels": [lb for lb, _, _ in accounts]}
         print("SUMMARY_JSON " + json.dumps(summary, ensure_ascii=False))
 
     # 结果文件只含结论文案，不含 token，供 Actions 写入 step summary
