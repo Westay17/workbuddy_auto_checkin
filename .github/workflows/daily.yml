@@ -67,6 +67,11 @@ jobs:
           # 签到失败时飞书卡片要 @ 的 open_id（吴晨）。不填则脚本用内置默认值。
           # 想 @ 多人用英文逗号分隔；想换人就在仓库 Secret 里改这个键。
           FEISHU_AT_OPEN_ID: ${{ secrets.FEISHU_AT_OPEN_ID }}
+          # 长效令牌轮换回写：gh secret set 写 Secret 需要带 repo scope 的 PAT，
+          # GITHUB_TOKEN 无 secrets 权限，故用独立 Secret GH_TOKEN。GH_REPO 给 gh 定位仓库。
+          # 未配置 GH_TOKEN 时回写会优雅跳过（只告警），不影响签到本身。
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           WB_ENDPOINT: https://copilot.tencent.com
           WB_RESULT_FILE: ${{ runner.temp }}/wb_result.json
         run: |
