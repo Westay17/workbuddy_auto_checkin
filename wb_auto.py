@@ -439,20 +439,24 @@ def collect_accounts():
     while True:
         rt = os.environ.get("WB_REFRESH_TOKEN" if index == 1 else "WB_REFRESH_TOKEN_%d" % index)
         at = os.environ.get("WB_ACCESS_TOKEN" if index == 1 else "WB_ACCESS_TOKEN_%d" % index)
-        if rt:
-            accounts.append(("账号%d" % index, rt, "refresh"))
-        elif at:
-            accounts.append(("账号%d" % index, at, "access"))
-        else:
+        if not rt and not at:
             break
+        # 长效刷新失败时会自动回退到同一槽位的短效令牌（见 run_one）。
+        # 若同时有两条，就把短效作为备胎一起带上；kind 仅用于日志标注主通道。
+        if rt:
+            accounts.append(("账号%d" % index, rt, "refresh", at or ""))
+        elif at:
+            accounts.append(("账号%d" % index, at, "access", ""))
         index += 1
     return accounts
 
 
-def run_one(label, credential, webhook, endpoint, push=True, kind="access"):
+def run_one(label, credential, webhook, endpoint, push=True, kind="access", fallback=""):
     """跑一个账号的完整流程（签到 + 猫猫 + 推送）。返回 (overall_ok, result_dict)。
 
-    kind="refresh" 时先用长效令牌换取短效 accessToken；换不到则直接判失败。
+    kind="refresh" 时先用长效令牌换取短效 accessToken；若刷新失败且提供了
+    fallback（同槽位的短效令牌），自动回退用短效令牌继续签到——避免长效
+    session 被撤销（invalid_grant: session revoked）时整账号直接判死。
     push=False 时不在本函数内推送，由 main 汇总成一张「按 App 分组」的卡片再发。
     """
     token = credential
@@ -460,18 +464,24 @@ def run_one(label, credential, webhook, endpoint, push=True, kind="access"):
         log("=== 0/3 长效令牌刷新（%s）===" % label)
         fresh, err = refresh_access_token(credential, endpoint)
         if err:
-            log("  ❌ %s" % err)
-            result = {
-                "label": label,
-                "checkin": {"ok": False, "result": "AUTH", "report": err},
-                "buddy": {"result": "SKIP", "report": "令牌刷新失败，未执行"},
-                "push": {"ok": None, "reason": "多账号模式：合并到汇总卡片统一推送"},
-                "overall_ok": False,
-            }
-            print("RESULT_JSON " + json.dumps(result, ensure_ascii=False))
-            return False, result, ("❌ " + err), "🐱 未执行"
-        token = fresh
-        log("  ✅ 刷新成功，拿到短效令牌（长度 %d）" % len(token))
+            log("  ⚠️ 长效刷新失败：%s" % err)
+            if fallback:
+                log("  ↩️ 自动回退到同账号短效令牌（WB_ACCESS_TOKEN）继续")
+                token = fallback
+            else:
+                log("  ❌ 无短效回退令牌，判失败")
+                result = {
+                    "label": label,
+                    "checkin": {"ok": False, "result": "AUTH", "report": err},
+                    "buddy": {"result": "SKIP", "report": "令牌刷新失败，未执行"},
+                    "push": {"ok": None, "reason": "多账号模式：合并到汇总卡片统一推送"},
+                    "overall_ok": False,
+                }
+                print("RESULT_JSON " + json.dumps(result, ensure_ascii=False))
+                return False, result, ("❌ " + err), "🐱 未执行"
+        else:
+            token = fresh
+            log("  ✅ 刷新成功，拿到短效令牌（长度 %d）" % len(token))
 
     headers = {
         "Accept": "application/json",
@@ -530,17 +540,20 @@ def main():
 
     multi = len(accounts) > 1
     if multi:
-        log("本次共 %d 个账号：%s" % (len(accounts), "、".join(lb for lb, _, _ in accounts)))
+        log("本次共 %d 个账号：%s" % (len(accounts), "、".join(lb for lb, _, _, _ in accounts)))
 
     rows = []          # step summary 表格行（不含 token）
     card_lines = []    # 多账号汇总卡片正文
     overall_all_ok = True
-    for seq, (label, credential, kind) in enumerate(accounts, 1):
+    for seq, (label, credential, kind, fallback) in enumerate(accounts, 1):
         if multi:
+            channel = "长效" if kind == "refresh" else "短效"
+            if kind == "refresh" and fallback:
+                channel += "+短效回退"
             log("========== %s（第 %d/%d 个，%s凭据）=========="
-                % (label, seq, len(accounts), "长效" if kind == "refresh" else "短效"))
+                % (label, seq, len(accounts), channel))
         ok, result, checkin_line, buddy_line = run_one(label, credential, webhook, endpoint,
-                                                       push=not multi, kind=kind)
+                                                       push=not multi, kind=kind, fallback=fallback)
         if not ok:
             overall_all_ok = False
         if multi:
@@ -567,7 +580,7 @@ def main():
     if multi:
         summary = {"accounts": len(accounts),
                    "all_ok": overall_all_ok,
-                   "labels": [lb for lb, _, _ in accounts]}
+                   "labels": [lb for lb, _, _, _ in accounts]}
         print("SUMMARY_JSON " + json.dumps(summary, ensure_ascii=False))
 
     # 结果文件只含结论文案，不含 token，供 Actions 写入 step summary
